@@ -1,0 +1,10 @@
+upstream/
+reference/*
+!reference/README.md
+bin/
+obj/
+dist/
+tests/out/
+*.user
+*.pdb
+.impeccable/cache/
