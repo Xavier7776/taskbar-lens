@@ -63,6 +63,8 @@ namespace StatsWindows {
         public bool CpuReady, MemoryReady, NetworkReady, DiskReady;
         public double Cpu, User, Kernel, MemoryPercent, Download, Upload, DiskRead, DiskWrite;
         public double CpuTemperature=double.NaN,GpuTemperature=double.NaN,GpuUsage=double.NaN;
+        public bool CanAuthorizeTemperature;
+        public string GpuUsageSource="";
         public string GpuName="GPU",CpuTemperatureSource="",GpuTemperatureSource="",TemperatureStatus="正在检测温度接口…";
         public ulong MemoryTotal, MemoryAvailable, CommitTotal, CommitLimit, Cache, KernelPaged, KernelNonpaged;
         public double[] Cores = new double[0];

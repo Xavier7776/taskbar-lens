@@ -16,7 +16,11 @@ namespace StatsWindows {
     public sealed class ThermalReader : IDisposable {
         readonly object stateLock=new object();
         readonly NvmlReader nvml=new NvmlReader();
+        readonly AmdCpu amd = new AmdCpu();
+        readonly WindowsGpu windows = new WindowsGpu();
         LenovoTemperatures lenovo;
+        string usageSource = "";
+        DateTime nextMonitorProbe = DateTime.MinValue;
         bool initialized,disposed,requestPending;
         double helperCpu=double.NaN,helperGpu=double.NaN;
         DateTime helperAt=DateTime.MinValue,lastRead=DateTime.MinValue;
@@ -25,11 +29,11 @@ namespace StatsWindows {
         NamedPipeServerStream helperPipe;
         public string AuthorizationStatus { get { lock(stateLock)return requestPending?"等待 Windows 管理员确认…":cpuStatus; } }
         public void Read(Snapshot snapshot) {
-            if((DateTime.UtcNow-lastRead).TotalSeconds>=2) {
+            if((DateTime.UtcNow-lastRead).TotalMilliseconds>=1900) {
                 lastRead=DateTime.UtcNow;cpu=gpu=gpuLoad=double.NaN;cpuSource=gpuSource="";
                 if(!initialized) {
                     initialized=true;lenovo=new LenovoTemperatures();
-                    cpuStatus=lenovo.AccessDenied?"需要管理员授权读取 CPU 温度":lenovo.Available?"":"未发现支持的 CPU 温度接口";
+                    cpuStatus=lenovo.AccessDenied?"需要管理员授权读取 CPU 温度":lenovo.Available?"":"此设备未提供可用的 CPU 温度传感器";
                 }
                 double lc,lg;lenovo.Read(out lc,out lg);
                 if(Valid(lc)){cpu=lc;cpuSource="Lenovo ACPI / WMI";cpuStatus="";}
@@ -39,18 +43,65 @@ namespace StatsWindows {
                         if(Valid(helperGpu))lg=helperGpu;
                     }
                 }
-                nvml.Read(out gpu,out gpuLoad,out gpuName);
-                if(Valid(gpu))gpuSource="NVIDIA NVML";
-                else if(Valid(lg)){gpu=lg;gpuSource="Lenovo ACPI / WMI";}
-                if(!Valid(cpu)&&String.IsNullOrEmpty(cpuStatus))cpuStatus="CPU 温度暂不可用，请重新授权";
+                if (!Valid(cpu)) {
+                    cpu = amd.Read();
+                    if (Valid(cpu)) cpuSource = "AMD ADL · CPU";
+                }
+                if (!Valid(cpu) && DateTime.UtcNow >= nextMonitorProbe) {
+                    cpu = ReadMonitorCpu();
+                    if (Valid(cpu)) cpuSource = "LibreHardwareMonitor · WMI";
+                    else nextMonitorProbe = DateTime.UtcNow.AddSeconds(60);
+                }
+                nvml.Read(out gpu, out gpuLoad, out gpuName);
+                usageSource = gpuSource = "";
+                if (Valid(gpu)) {
+                    gpuSource = "NVIDIA NVML";
+                    if (!Double.IsNaN(gpuLoad)) usageSource = gpuSource;
+                } else {
+                    windows.Read(out gpu, out gpuLoad, out gpuName);
+                    if (Valid(gpu)) gpuSource = "Windows WDDM";
+                    if (!Double.IsNaN(gpuLoad)) usageSource = "Windows GPU Engine";
+                    // Never combine an unidentified OEM temperature with another GPU's counters.
+                    if (!Valid(gpu) && Double.IsNaN(gpuLoad) && Valid(lg)) {
+                        gpu = lg;
+                        gpuSource = "Lenovo ACPI / WMI";
+                    }
+                }
+                if (!Valid(cpu) && String.IsNullOrEmpty(cpuStatus)) cpuStatus = "CPU 温度暂不可用";
             }
             snapshot.CpuTemperature=cpu;snapshot.GpuTemperature=gpu;snapshot.GpuUsage=gpuLoad;snapshot.GpuName=gpuName;
             snapshot.CpuTemperatureSource=cpuSource;snapshot.GpuTemperatureSource=gpuSource;
+            snapshot.GpuUsageSource = usageSource;
+            snapshot.CanAuthorizeTemperature = !Valid(cpu) && lenovo != null && (lenovo.Available || lenovo.AccessDenied);
             snapshot.TemperatureStatus=Valid(cpu)?"":AuthorizationStatus;
+        }
+        // Optional read-only integration. Do not start another monitor or load a kernel driver.
+        internal static bool IsPackageSensor(string parent, string name) {
+            return (parent.StartsWith("/intelcpu/", StringComparison.OrdinalIgnoreCase) ||
+                    parent.StartsWith("/amdcpu/", StringComparison.OrdinalIgnoreCase)) &&
+                (name == "CPU Package" || name == "Core (Tctl/Tdie)" || name == "CPU (Tctl/Tdie)");
+        }
+        static double ReadMonitorCpu() {
+            try {
+                var options = new EnumerationOptions { Timeout = TimeSpan.FromSeconds(1) };
+                using (var search = new ManagementObjectSearcher(new ManagementScope(@"root\LibreHardwareMonitor"),
+                    new ObjectQuery("SELECT Parent, Name, Value FROM Sensor WHERE SensorType='Temperature'"), options))
+                using (var rows = search.Get()) {
+                    foreach (ManagementObject row in rows) using (row) {
+                        if (!IsPackageSensor(Convert.ToString(row["Parent"]), Convert.ToString(row["Name"]))) continue;
+                        double value = Convert.ToDouble(row["Value"], CultureInfo.InvariantCulture);
+                        if (Valid(value)) return value;
+                    }
+                }
+            } catch (ManagementException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (COMException) { }
+            catch (FormatException) { }
+            return double.NaN;
         }
         public static bool Valid(double temperature) { return !Double.IsNaN(temperature)&&!Double.IsInfinity(temperature)&&temperature>0&&temperature<=150; }
         public void RequestAuthorization(IntPtr owner) {
-            lock(stateLock){if(disposed||requestPending)return;if(helperPipe!=null&&helperPipe.IsConnected)return;requestPending=true;cpuStatus="等待 Windows 管理员确认…";}
+            lock(stateLock){if(disposed||requestPending||lenovo==null||(!lenovo.Available&&!lenovo.AccessDenied))return;if(helperPipe!=null&&helperPipe.IsConnected)return;requestPending=true;cpuStatus="等待 Windows 管理员确认…";}
             var authorizationThread=new Thread(delegate() {
                 NamedPipeServerStream pipe=null;
                 IntPtr helperProcess=IntPtr.Zero;
@@ -125,7 +176,7 @@ namespace StatsWindows {
             catch(Exception e){if(reportError!=null)reportError(e);return 5;}
         }
         [DllImport("kernel32.dll",SetLastError=true)]static extern bool GetNamedPipeServerProcessId(IntPtr pipe,out uint processId);
-        public void Dispose(){disposed=true;lock(stateLock){if(helperPipe!=null)helperPipe.Dispose();}if(lenovo!=null)lenovo.Dispose();nvml.Dispose();}
+        public void Dispose(){disposed=true;lock(stateLock){if(helperPipe!=null)helperPipe.Dispose();}if(lenovo!=null)lenovo.Dispose();nvml.Dispose();windows.Dispose();amd.Dispose();}
     }
     internal sealed class LenovoTemperatures : IDisposable {
         ManagementObject device,fan;

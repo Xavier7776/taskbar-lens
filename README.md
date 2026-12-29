@@ -10,7 +10,7 @@ TaskbarLens 是一个原生 Windows 任务栏监控工具，将 CPU、GPU、内�
 
 *实际运行截图。背景透出任务栏本身的颜色，数值来自本机采样。*
 
-当前版本：**0.2.6 · 预览版**。
+本分支为 **0.2.7 预览版**。如需测试新硬件适配，请从本分支构建。
 
 ## 功能
 
@@ -24,15 +24,15 @@ TaskbarLens 是一个原生 Windows 任务栏监控工具，将 CPU、GPU、内�
 
 ## 兼容范围
 
-目标系统为 **Windows 10 / 11 x64**，需要 **.NET Framework 4.8**。当前实际验证环境为 Windows 11、Lenovo 82JQ、AMD Ryzen 7 5800H、NVIDIA RTX 3060 Laptop GPU。
+目标系统为 **Windows 10 / 11 x64**，需要 **.NET Framework 4.8**。本次在 Windows 11 的荣耀 Ryzen 5 7640HS / Radeon 760M 设备上实测。原有 Lenovo 82JQ / RTX 3060 路径保留。Windows 10、Intel 设备及其他驱动组合仍需实机验证。
 
 | 能力 | 当前实现与限制 |
 | --- | --- |
 | CPU / 内存 | Windows 系统 API，包含总占用、逐核占用、内存分类及进程信息 |
 | 磁盘 | 固定卷容量；所有物理磁盘合计的读写速率 |
 | 网络 | 所选网卡的下载/上传速率、地址和累计流量 |
-| GPU 占用 / 温度 | NVIDIA NVML，依赖设备和已安装驱动提供有效接口；尚无通用 AMD/Intel GPU 适配 |
-| CPU 温度 | 当前适配 Lenovo WMI，已验证上述机型；不代表支持所有联想设备或其他品牌 |
+| GPU 占用 / 温度 | 优先使用 NVIDIA NVML。无有效 NVML 温度时尝试 Windows GPU Engine 和 WDDM，适用于提供相应接口的 AMD、Intel、NVIDIA 驱动 |
+| CPU 温度 | Lenovo WMI、支持 CPU 温度传感器的 AMD ADL，以及正在运行的 LibreHardwareMonitor 通过 WMI 发布的 Intel / AMD 封装温度 |
 | 任务栏 | 当前面向水平主任务栏；多显示器、竖向及第三方任务栏尚未充分验证 |
 
 硬件或接口不支持时显示 `—`，不会用估计值代替温度。暂不包含风扇控制、超频、蓝牙、电池和远程监控。
@@ -53,11 +53,13 @@ TaskbarLens 是一个原生 Windows 任务栏监控工具，将 CPU、GPU、内�
 
 弹窗可固定；未固定时点击外部关闭，也可按 `Esc` 关闭。主窗口的关闭按钮会收起窗口；完全退出请使用右键菜单中的“退出 Stats”。登录启动默认关闭，可在设置中开启。
 
-监控条会寻找任务栏空位。宽度可选 360 / 460 / 560 / 640 DIP；较窄时隐藏部分吞吐列，空位不足时保留托盘入口。Windows 可能将托盘入口放进隐藏图标区域。
+监控条会寻找任务栏空位。宽度可选 360 / 460 / 560 / 640 DIP；较窄时隐藏部分吞吐列，空位为 220 至 359 DIP 时显示紧凑布局，更窄时保留托盘入口。Windows 可能将托盘入口放进隐藏图标区域。
 
 ### 读取 CPU 温度
 
-基础监控和主界面无需管理员权限。已适配的 Lenovo CPU 温度接口可能需要一次 Windows UAC 确认：在软件中选择“授权读取 CPU 温度…”，然后在 Windows 提示中点“是”。
+基础监控和主界面无需管理员权限。程序优先读取可用的 Lenovo 温度，随后检查 AMD 驱动的专用 CPU 传感器（ADL PMLog 32）。若两者均不可用，还可读取已有的 LibreHardwareMonitor WMI 服务发布的 CPU Package 或 Tctl/Tdie 温度。不会自动安装或启动额外工具，也不会将 ACPI 热区、SoC 或 GPU 温度用作 CPU 温度。
+
+已适配的 Lenovo CPU 温度接口可能需要一次 Windows UAC 确认：在软件中选择“授权读取 CPU 温度…”，然后在 Windows 提示中点“是”。
 
 只有只读温度辅助进程提升权限，主界面保持普通权限。辅助进程通过限制访问的本地命名管道返回温度，随主程序退出；重新启动软件后需要重新授权。程序不安装监控驱动或服务，不修改风扇、功耗或固件设置。
 
@@ -91,6 +93,9 @@ TaskbarLens 是一个原生 Windows 任务栏监控工具，将 CPU、GPU、内�
 先完成默认构建，再执行：
 
 ```powershell
+# 传感器字段、无效值和多引擎聚合测试，无需特定硬件
+.\tests\run-sensor-tests.ps1
+
 # 生产温度辅助代码的进程间通信测试，不触发 UAC
 .\tests\run-ipc-tests.ps1
 
@@ -107,7 +112,9 @@ IPC 测试在普通权限下可能返回无效温度，它验证的是通信和�
 
 采样器在后台获取系统数据，主窗口、任务栏与模块弹窗共享同一份快照。CPU、网络和磁盘速率由真实采样计算，首次启动或采样中断后会重新建立基线；历史图最多保留 180 个样本，不预填模拟数据。
 
-CPU 使用 `GetSystemTimes` 和 `NtQuerySystemInformation`，内存使用 `GlobalMemoryStatusEx` / `GetPerformanceInfo`，磁盘吞吐量来自 PDH，网络来自 `NetworkInterface`。GPU 使用 NVIDIA NVML；当前 Lenovo 温度适配使用 `LENOVO_FAN_METHOD`，旧 GameZone 接口仅作回退。
+CPU 使用 `GetSystemTimes` 和 `NtQuerySystemInformation`，内存使用 `GlobalMemoryStatusEx` / `GetPerformanceInfo`，磁盘吞吐量来自 PDH，网络来自 `NetworkInterface`。GPU 优先使用 NVIDIA NVML。Windows 路径按适配器 LUID 和物理索引匹配进程计数器，累加同一引擎的使用率后取最忙引擎。每个逻辑适配器仅采集物理索引 0，温度使用同一适配器的 WDDM 数据。CPU 传感器编号见 [AMD ADL 定义](https://github.com/GPUOpen-LibrariesAndSDKs/display-library/blob/master/include/adl_defines.h)，GPU 温度单位见 [Microsoft 的 WDDM 文档](https://learn.microsoft.com/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_adapter_perfdata)。
+
+Lenovo 温度适配使用 `LENOVO_FAN_METHOD`，旧 GameZone 接口仅作回退。
 
 CPU 进程占比按整机逻辑处理器容量归一化；磁盘速率为物理磁盘合计，并非所选卷或单个进程的 I/O。
 

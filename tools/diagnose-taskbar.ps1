@@ -1,4 +1,4 @@
-param([string]$CapturePath,[switch]$VerifyTransparency)
+param([string]$CapturePath,[switch]$VerifyTransparency,[string]$ApplicationPath)
 $ErrorActionPreference='Stop'
 $drawingAssembly=if($PSVersionTable.PSEdition -eq 'Core'){@([System.Drawing.Bitmap].Assembly.Location)+(Get-ChildItem -LiteralPath $PSHOME -Filter 'System.Private.Windows.*.dll' | ForEach-Object FullName)}else{@('System.Drawing')}
 Add-Type @'
@@ -53,7 +53,8 @@ public static string Sample(IntPtr window,string capturePath){
 }
 '@ -ReferencedAssemblies $drawingAssembly
 [StatsRenderProbe]::SetProcessDpiAwarenessContext([IntPtr]::new(-4))|Out-Null
-$statsExecutable=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\bin\StatsWindows.exe'))
+if(-not $ApplicationPath){$ApplicationPath=Join-Path $PSScriptRoot '..\bin\StatsWindows.exe'}
+$statsExecutable=[IO.Path]::GetFullPath($ApplicationPath)
 $statsApp=Get-Process -Name StatsWindows | Where-Object { $_.Path -eq $statsExecutable }
 if(@($statsApp).Count -ne 1){throw 'Expected exactly one running Stats application'}
 $statsWindow=[StatsRenderProbe]::Find([uint32]$statsApp.Id)

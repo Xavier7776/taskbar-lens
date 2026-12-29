@@ -20,6 +20,7 @@ namespace StatsWindows {
         ContentControl content;
         TextBlock title,status,intervalText,taskbarStatus;
         ModuleView moduleView;
+        Button authorize;
         public string Selected="Overview";
         public MainWindow(AppController controller) {
             this.controller=controller;Title="Stats for Windows";Width=920;Height=790;MinWidth=740;MinHeight=600;
@@ -66,7 +67,7 @@ namespace StatsWindows {
         }
         void SetCaptionTheme() {IntPtr handle=new WindowInteropHelper(this).Handle;if(handle!=IntPtr.Zero){int dark=Palette.Dark?1:0;try{Native.DwmSetWindowAttribute(handle,20,ref dark,4);}catch{}}}
         public void Navigate(string key) {
-            Selected=key;title.Text=UI.Name(key);moduleView=null;taskbarStatus=null;
+            Selected=key;title.Text=UI.Name(key);moduleView=null;taskbarStatus=null;authorize=null;
             foreach(var pair in navigation) pair.Value.Background=Palette.Brush(pair.Key==key?(Palette.Dark?Color.FromRgb(58,66,80):Color.FromRgb(222,234,252)):Palette.Ground);
             if(key=="Settings")content.Content=Settings();else if(key=="About")content.Content=About();else {
                 moduleView=new ModuleView(key,false,controller.Preferences,Navigate,controller.RequestTemperatureAccess);content.Content=moduleView;moduleView.Update(controller.Monitor.Latest);
@@ -75,6 +76,7 @@ namespace StatsWindows {
         }
         public void Update(Snapshot s) {
             if(intervalText!=null)intervalText.Text="本地采样 · "+controller.Preferences.Interval+" 秒刷新";
+            if(authorize!=null)authorize.Visibility=s.CanAuthorizeTemperature?Visibility.Visible:Visibility.Collapsed;
             if(taskbarStatus!=null&&controller.Taskbar!=null)taskbarStatus.Text=controller.Taskbar.Status;
             if(status!=null)status.Text=!String.IsNullOrEmpty(s.Error)?s.Error:(s.CpuReady?"实时监控 · "+s.At.ToString("HH:mm:ss")+" 更新":"正在采样，请稍候…");
             if(moduleView!=null)moduleView.Update(s);
@@ -98,8 +100,8 @@ namespace StatsWindows {
             Option(panel,"监控条宽度",Select(new[]{"360 DIP","460 DIP","560 DIP","640 DIP"},p.TaskbarWidth==360?0:p.TaskbarWidth==460?1:p.TaskbarWidth==640?3:2,i=>{p.TaskbarWidth=new[]{360,460,560,640}[i];controller.PreferenceChanged(false,false);}));
             panel.Children.Add(UI.Note("CPU / GPU 图表、占用和温度常显；点击对应区域展开详情，右键打开菜单。自动选择任务栏空位，空间较小时隐藏网速或磁盘栏。"));
             taskbarStatus=UI.Note(controller.Taskbar==null?"正在连接任务栏…":controller.Taskbar.Status);panel.Children.Add(taskbarStatus);
-            UI.Section(panel,"CPU / GPU 温度");panel.Children.Add(UI.Note("GPU 使用 NVIDIA 驱动读取温度。此电脑的 CPU 温度通过 Lenovo WMI 读取，需要一次 Windows 管理员确认；只读辅助进程随应用退出。"));
-            panel.Children.Add(UI.Button("授权读取 CPU 温度…",()=>controller.RequestTemperatureAccess()));
+            UI.Section(panel,"CPU / GPU 温度");panel.Children.Add(UI.Note("优先读取硬件提供的温度。AMD ADL、Windows WDDM 和 NVIDIA NVML 无需额外授权。部分联想机型需要单独授权读取 CPU 温度。"));
+            authorize=UI.Button("授权读取 CPU 温度…",()=>controller.RequestTemperatureAccess());panel.Children.Add(authorize);
             UI.Section(panel,"采样与外观");
             Option(panel,"更新间隔",Select(new[]{"1 秒","2 秒","5 秒"},p.Interval==1?0:p.Interval==2?1:2,i=>{p.Interval=new[]{1,2,5}[i];controller.PreferenceChanged(false,true);}));
             Option(panel,"外观",Select(new[]{"跟随系统","浅色","深色"},p.Theme=="System"?0:p.Theme=="Light"?1:2,i=>{p.Theme=new[]{"System","Light","Dark"}[i];controller.PreferenceChanged(true,false);}));
@@ -127,9 +129,9 @@ namespace StatsWindows {
             var panel=new StackPanel { Margin=new Thickness(28,22,28,24) };
             panel.Children.Add(new Glyph("CPU",58) { HorizontalAlignment=HorizontalAlignment.Left });
             var name=UI.Text("Stats for Windows",25,Palette.Ink,true);name.Margin=new Thickness(0,18,0,6);panel.Children.Add(name);
-            panel.Children.Add(UI.Text("0.2.6 · 原生 Windows 任务栏监控",12,Palette.Muted));
+            panel.Children.Add(UI.Text("0.2.7 · 原生 Windows 任务栏监控",12,Palette.Muted));
             panel.Children.Add(UI.Rule(24,20));panel.Children.Add(UI.Note("基于 exelban/Stats 的开源结构和界面复现。保留独立采样器、托盘组件、历史图表与模块弹窗，使用 Windows API 重新实现数据采集。"));
-            panel.Children.Add(UI.Note("支持任务栏常显、CPU、内存、磁盘、网络，以及本机 Lenovo CPU / NVIDIA GPU 温度。它不是 macOS 二进制的直接运行版本，也不是原作者发布的官方 Windows 版本。"));
+            panel.Children.Add(UI.Note("支持任务栏常显、CPU、内存、磁盘、网络，以及受支持硬件的 CPU 和 GPU 温度。它不是 macOS 二进制的直接运行版本，也不是原作者发布的官方 Windows 版本。"));
             UI.Section(panel,"数据说明");
             panel.Children.Add(UI.Note("CPU：系统时间差分与逻辑处理器时间。\n内存：物理内存和 Windows 提交用量。\n磁盘：固定卷容量，以及所有物理磁盘合计读写速度。\n网络：所选适配器字节计数器差分。\n历史图只包含本次运行实际采样，不预填数据。"));
             UI.Section(panel,"开源许可");panel.Children.Add(UI.Note("原项目：Copyright © 2019 Serhiy Mytrovtsiy · MIT License。上游许可随应用分发。此 Windows 实现也使用 MIT 许可。"));

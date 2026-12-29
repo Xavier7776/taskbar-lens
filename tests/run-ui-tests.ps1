@@ -7,7 +7,7 @@ $testOutput=Join-Path $PSScriptRoot 'out\ui'
 New-Item -ItemType Directory -Path $testOutput -Force | Out-Null
 Copy-Item -LiteralPath $ApplicationPath -Destination (Join-Path $testOutput 'StatsWindows.exe')
 $testExecutable=Join-Path $testOutput 'StatsWindows.UiTests.exe'
-$arguments=@('/nologo','/target:exe','/platform:x64',('/out:'+$testExecutable),('/reference:'+(Join-Path $testOutput 'StatsWindows.exe')))
+$arguments=@('/nologo','/debug:pdbonly','/target:exe','/platform:x64',('/out:'+$testExecutable),('/reference:'+(Join-Path $testOutput 'StatsWindows.exe')))
 foreach($reference in @('System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','System.Xaml.dll','WPF\WindowsBase.dll','WPF\PresentationCore.dll','WPF\PresentationFramework.dll','WPF\UIAutomationClient.dll','WPF\UIAutomationTypes.dll')){$arguments+='/reference:'+(Join-Path $framework $reference)}
 $arguments+=Join-Path $PSScriptRoot 'PopupLifecycleTests.cs'
 & (Join-Path $framework 'csc.exe') $arguments

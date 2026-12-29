@@ -61,13 +61,14 @@ namespace StatsWindows {
             var source=UI.Note("");body.Children.Add(source);updates.Add(s=>source.Text=s.CpuTemperatureSource);
             ProcessList(false);
         }
-        void Authorization(){var status=UI.Note("");body.Children.Add(status);Button button=authorize==null?null:UI.Button("授权读取 CPU 温度…",()=>authorize());if(button!=null)body.Children.Add(button);updates.Add(s=>{bool missing=!ThermalReader.Valid(s.CpuTemperature);status.Visibility=missing?Visibility.Visible:Visibility.Collapsed;status.Text=s.TemperatureStatus;if(button!=null)button.Visibility=missing?Visibility.Visible:Visibility.Collapsed;});}
+        void Authorization(){var status=UI.Note("");body.Children.Add(status);Button button=authorize==null?null:UI.Button("授权读取 CPU 温度…",()=>authorize());if(button!=null)body.Children.Add(button);updates.Add(s=>{bool missing=!ThermalReader.Valid(s.CpuTemperature);status.Visibility=missing?Visibility.Visible:Visibility.Collapsed;status.Text=s.TemperatureStatus;if(button!=null)button.Visibility=s.CanAuthorizeTemperature?Visibility.Visible:Visibility.Collapsed;});}
         void BuildGpu(){
             var name=UI.Note("正在读取显卡…");body.Children.Add(name);updates.Add(s=>name.Text=s.GpuName);
             var rings=Rings();AddRing(rings,"GPU 占用",s=>Double.IsNaN(s.GpuUsage)?0:s.GpuUsage,s=>Double.IsNaN(s.GpuUsage)?"—":Units.Percent(s.GpuUsage));
             AddRing(rings,"GPU 温度",s=>ThermalReader.Valid(s.GpuTemperature)?s.GpuTemperature/110*100:0,s=>TaskbarStrip.Temperature(s.GpuTemperature)).Accent=Palette.Red;
             History("GPU");UI.Section(body,"详情");LiveRow("GPU 温度",s=>TaskbarStrip.Temperature(s.GpuTemperature));LiveRow("GPU 占用",s=>Double.IsNaN(s.GpuUsage)?"不可用":Units.Percent(s.GpuUsage));LiveRow("温度数据源",s=>String.IsNullOrEmpty(s.GpuTemperatureSource)?"不可用":s.GpuTemperatureSource);
-            body.Children.Add(UI.Note("温度为驱动或设备接口提供的实际读数。NVIDIA 多 GPU 时显示当前占用较高的设备；驱动不提供的项目保持不可用。"));
+            LiveRow("占用数据源",s=>String.IsNullOrEmpty(s.GpuUsageSource)?"不可用":s.GpuUsageSource);
+            body.Children.Add(UI.Note("优先使用 NVIDIA NVML。Windows GPU Engine 按同一显卡上最忙的引擎统计占用率。驱动未报告的指标显示为 —。"));
         }
         void BuildMemory() {
             var rings=Rings();
@@ -148,7 +149,7 @@ namespace StatsWindows {
             var thermal=new Grid { Margin=new Thickness(0,2,0,8) };thermal.ColumnDefinitions.Add(new ColumnDefinition());thermal.ColumnDefinitions.Add(new ColumnDefinition());
             var cpuButton=UI.Button("CPU —",()=>navigate("CPU"));cpuButton.FontSize=17;cpuButton.Margin=new Thickness(0,0,5,0);thermal.Children.Add(cpuButton);
             var gpuButton=UI.Button("GPU —",()=>navigate("GPU"));gpuButton.FontSize=17;gpuButton.Margin=new Thickness(5,0,0,0);Grid.SetColumn(gpuButton,1);thermal.Children.Add(gpuButton);body.Children.Add(thermal);
-            updates.Add(s=>{cpuButton.Content="CPU "+TaskbarStrip.Temperature(s.CpuTemperature);gpuButton.Content="GPU "+TaskbarStrip.Temperature(s.GpuTemperature);});Authorization();
+            updates.Add(s=>{cpuButton.Content="CPU "+TaskbarStrip.Temperature(s.CpuTemperature);gpuButton.Content="GPU "+TaskbarStrip.Temperature(s.GpuTemperature)+(compact||Double.IsNaN(s.GpuUsage)?"":"  ·  "+Units.Percent(s.GpuUsage));gpuButton.ToolTip=s.GpuName;});Authorization();
             foreach(string key in new[]{"CPU","RAM","Disk","Net"}) {
                 string k=key;
                 var grid=new Grid { Margin=new Thickness(0,10,0,14),MinHeight=103 };
