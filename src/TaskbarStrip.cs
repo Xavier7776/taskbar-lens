@@ -33,7 +33,8 @@ namespace StatsWindows {
         public TaskbarStrip(AppController controller) {
             this.controller=controller;
             var menu=new Forms.ContextMenuStrip();menu.Items.Add("展开监控面板",null,delegate{controller.OpenPopup("Overview",true,menuAnchor);});menu.Items.Add("设置…",null,delegate{controller.ShowMain("Settings");});
-            menu.Items.Add("授权读取 CPU 温度…",null,delegate{controller.RequestTemperatureAccess();});menu.Items.Add(new Forms.ToolStripSeparator());menu.Items.Add("退出 Stats",null,delegate{controller.Exit();});contextMenu=menu;
+            var authorize=menu.Items.Add("授权读取 CPU 温度…",null,delegate{controller.RequestTemperatureAccess();});
+            menu.Opening+=delegate{authorize.Available=snapshot.CanAuthorizeTemperature;};menu.Items.Add(new Forms.ToolStripSeparator());menu.Items.Add("退出 Stats",null,delegate{controller.Exit();});contextMenu=menu;
             timer.Interval=2000;timer.Tick+=delegate{RefreshPosition();};timer.Start();RefreshPosition();
         }
         // Explorer's Windows 11 XAML taskbar can occlude a normal GDI child even
@@ -60,15 +61,19 @@ namespace StatsWindows {
             BarRect frame;if(!GetWindowRect(host,out frame))return;
             uint resolution=96;try{resolution=GetDpiForWindow(host);}catch{}dpi=Math.Max(1,resolution/96f);
             desiredWidth=(int)(controller.Preferences.TaskbarWidth*dpi);
-            if(!scanning&&(DateTime.UtcNow-lastScan).TotalSeconds>=8){scanning=true;lastScan=DateTime.UtcNow;IntPtr scanHost=host;ThreadPool.QueueUserWorkItem(delegate{
+            if(!scanning&&(DateTime.UtcNow-lastScan).TotalMilliseconds>=(layoutReady?7900:1500)){scanning=true;lastScan=DateTime.UtcNow;IntPtr scanHost=host;ThreadPool.QueueUserWorkItem(delegate{
                 var blocks=new List<BarRect>();bool succeeded=false;
                 try {
-                    var root=AutomationElement.FromHandle(scanHost);var buttons=root.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button));succeeded=buttons.Count>0;
+                    var root=AutomationElement.FromHandle(scanHost);var buttons=root.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button));
                     foreach(AutomationElement button in buttons){try{var c=button.Current;if(c.ProcessId==Process.GetCurrentProcess().Id||c.IsOffscreen)continue;var r=c.BoundingRectangle;if(r.Width>0&&r.Height>0)blocks.Add(new BarRect{L=(int)r.Left,T=(int)r.Top,R=(int)r.Right,B=(int)r.Bottom});}catch{}}
+                    succeeded=blocks.Count>0;
                     uint shellId;GetWindowThreadProcessId(scanHost,out shellId);int ownId=Process.GetCurrentProcess().Id;
                     EnumChildWindows(scanHost,delegate(IntPtr window,IntPtr data){uint processId;GetWindowThreadProcessId(window,out processId);BarRect bounds;if(processId!=shellId&&processId!=ownId&&IsWindowVisible(window)&&GetWindowRect(window,out bounds))blocks.Add(bounds);return true;},IntPtr.Zero);
                 }catch{ }
-                controller.Dispatch(delegate{if(disposed)return;if(taskbar==scanHost&&succeeded){protectedAreas=blocks;layoutReady=true;}else if(!succeeded)Status="等待任务栏布局信息";scanning=false;if(layoutReady)Place();});
+                controller.Dispatch(delegate{if(disposed)return;scanning=false;
+                    if(taskbar!=scanHost)return;
+                    if(succeeded){protectedAreas=blocks;layoutReady=true;Place();}
+                    else if(!layoutReady)Status="等待任务栏布局信息，正在重试";});
             });}
             if(layoutReady)Place();
         }
@@ -81,11 +86,11 @@ namespace StatsWindows {
             var gaps=new List<BarRect>();int edge=frame.L+padding;
             foreach(var block in blocks){int left=Math.Max(frame.L,block.L-padding);if(left>edge)gaps.Add(new BarRect{L=edge,R=Math.Min(left,right)});edge=Math.Max(edge,block.R+padding);}
             if(edge<right)gaps.Add(new BarRect{L=edge,R=right});
-            var choices=gaps.Where(g=>g.R-g.L>=360*dpi).ToList();
-            if(choices.Count==0){if(IsHandleCreated)Visible=false;Status="任务栏空位不足；可在设置中缩窄监控条";return;}
+            var choices=gaps.Where(g=>g.R-g.L>=220*dpi).ToList();
+            if(choices.Count==0){if(IsHandleCreated)Visible=false;Status="任务栏空位不足，监控仍可从托盘打开";return;}
             var full=choices.Where(g=>g.R-g.L>=desiredWidth).ToList();var selected=full.Count>0?full.OrderByDescending(g=>g.R).First():choices.OrderByDescending(g=>g.R-g.L).First();
             int width=Math.Min(desiredWidth,selected.R-selected.L),height=frame.B-frame.T;
-            if(height>width){Status="竖向任务栏暂不支持横向监控条";return;}
+            if(frame.B-frame.T>frame.R-frame.L||height>width){if(IsHandleCreated)Visible=false;Status="竖向任务栏暂不支持横向监控条";return;}
             try {
                 if(!IsHandleCreated){
                     if(Handle!=IntPtr.Zero)ReleaseHandle();CreateHandle(CreateParams);
@@ -93,7 +98,11 @@ namespace StatsWindows {
                 if(GetParent(Handle)!=taskbar){Status="任务栏父窗口不匹配";Visible=false;return;}
             }catch(System.ComponentModel.Win32Exception e){Status="无法嵌入任务栏（"+e.NativeErrorCode+"）："+e.Message;return;}
             int x=selected.R-width-frame.L;
-            this.width=width;this.height=height;SetWindowPos(Handle,IntPtr.Zero,x,0,width,height,0x0010|0x0040);Visible=true;
+            this.width=width;this.height=height;
+            if(!SetWindowPos(Handle,IntPtr.Zero,x,0,width,height,0x0010|0x0040)){
+                Status="任务栏定位失败，正在重试";return;
+            }
+            Visible=true;
             Status="任务栏内 · "+Math.Round(width/dpi)+" DIP · 点击展开";
             Invalidate();
         }
@@ -101,7 +110,7 @@ namespace StatsWindows {
             if(message.Msg==0x000F){PaintStruct ps;BeginPaint(Handle,out ps);EndPaint(Handle,ref ps);message.Result=IntPtr.Zero;return;}
             if(message.Msg==0x0014){message.Result=new IntPtr(1);return;}
             if(message.Msg==0x0021){message.Result=new IntPtr(3);return;}
-            if(message.Msg==0x0202){int pixelX=(short)(message.LParam.ToInt64()&0xffff);float x=pixelX/dpi;string key=x<91?"CPU":x<169?"GPU":x<219?"RAM":x<285?"CPU":x<351?"GPU":"Overview";BarRect bounds;if(GetWindowRect(Handle,out bounds))controller.OpenPopup(key,true,new System.Windows.Rect(bounds.L+pixelX,bounds.T,1,bounds.B-bounds.T));message.Result=IntPtr.Zero;return;}
+            if(message.Msg==0x0202){int pixelX=(short)(message.LParam.ToInt64()&0xffff);float x=pixelX/dpi;string key=width/dpi<360?(x<75?"CPU":x<150?"GPU":"RAM"):x<91?"CPU":x<169?"GPU":x<219?"RAM":x<285?"CPU":x<351?"GPU":"Overview";BarRect bounds;if(GetWindowRect(Handle,out bounds))controller.OpenPopup(key,true,new System.Windows.Rect(bounds.L+pixelX,bounds.T,1,bounds.B-bounds.T));message.Result=IntPtr.Zero;return;}
             if(message.Msg==0x0205){var point=Forms.Cursor.Position;BarRect bounds;if(GetWindowRect(Handle,out bounds))menuAnchor=new System.Windows.Rect(point.X,bounds.T,1,bounds.B-bounds.T);contextMenu.Show(point);message.Result=IntPtr.Zero;return;}
             base.WndProc(ref message);
         }
@@ -114,6 +123,16 @@ namespace StatsWindows {
             float width=pixelWidth/scale,height=pixelHeight/scale,top=Math.Max(1,(height-34)/2);
             Color ink=dark?Color.FromArgb(245,245,245):Color.FromArgb(30,30,30),muted=dark?Color.FromArgb(180,180,185):Color.FromArgb(82,82,88),blue=Color.FromArgb(0,133,255),red=Color.FromArgb(255,55,95);
             using(var small=new Font("Segoe UI",8,FontStyle.Regular,GraphicsUnit.Pixel))using(var normal=new Font("Segoe UI",11,FontStyle.Regular,GraphicsUnit.Pixel))using(var big=new Font("Segoe UI",14,FontStyle.Bold,GraphicsUnit.Pixel))using(var text=new SolidBrush(ink))using(var secondary=new SolidBrush(muted))using(var fill=new SolidBrush(blue)){
+                if (width < 360) {
+                    float y = Math.Max(0, (height - 30) / 2);
+                    g.DrawString("CPU " + Temperature(s.CpuTemperature), normal, secondary, 1, y);
+                    g.DrawString("GPU " + Temperature(s.GpuTemperature), normal, secondary, 76, y);
+                    g.DrawString("RAM", normal, secondary, 151, y);
+                    g.DrawString(s.CpuReady ? Units.Percent(s.Cpu) : "—", big, text, 1, y+13);
+                    g.DrawString(Double.IsNaN(s.GpuUsage) ? "—" : Units.Percent(s.GpuUsage), big, text, 76, y+13);
+                    g.DrawString(s.MemoryReady ? Units.Percent(s.MemoryPercent) : "—", big, text, 151, y+13);
+                    return;
+                }
                 g.DrawString("C\nP\nU",small,secondary,1,top-1);
                 var chart=new RectangleF(14,top+1,70,31);using(var border=new Pen(dark?Color.FromArgb(85,85,85):Color.FromArgb(185,185,185)))g.DrawRectangle(border,chart.X,chart.Y,chart.Width,chart.Height);
                 int count=s.Cores.Length;for(int i=0;i<count;i++){float bw=68f/count;float bh=(float)(Math.Max(0,Math.Min(100,s.Cores[i]))/100*28);g.FillRectangle(fill,15+i*bw,top+30-bh,Math.Max(1,bw-1),bh);}

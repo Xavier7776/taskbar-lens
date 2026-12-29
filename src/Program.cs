@@ -47,7 +47,7 @@ namespace StatsWindows {
         }
         public void Dispatch(Action action){if(!ShuttingDown)Application.Current.Dispatcher.BeginInvoke(action);}
         public void RequestTemperatureAccess(){ShowMain("Overview");Monitor.Thermals.RequestAuthorization(new WindowInteropHelper(Main).Handle);}
-        public void SaveDiagnostics(){string folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"diagnostics");Taskbar.SaveDiagnostics(folder);var s=Monitor.Latest;File.WriteAllText(Path.Combine(folder,"temperatures.txt"),"CPU="+TaskbarStrip.Temperature(s.CpuTemperature)+"; GPU="+TaskbarStrip.Temperature(s.GpuTemperature)+"; "+s.TemperatureStatus);}
+        public void SaveDiagnostics(){string folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"diagnostics");Taskbar.SaveDiagnostics(folder);var s=Monitor.Latest;File.WriteAllText(Path.Combine(folder,"temperatures.txt"),"CPU="+TaskbarStrip.Temperature(s.CpuTemperature)+"; GPU="+TaskbarStrip.Temperature(s.GpuTemperature)+"; "+s.TemperatureStatus+"\n"+s.CpuTemperatureSource+" | "+s.GpuName+" | "+s.GpuTemperatureSource+" | "+s.GpuUsageSource+" "+s.GpuUsage+"%");}
         void OnSystemPreference(object sender,UserPreferenceChangedEventArgs e) {
             if(ShuttingDown||Preferences.Theme!="System")return;
             Application.Current.Dispatcher.BeginInvoke(new Action(()=>{bool before=Palette.Dark;Palette.Apply("System");if(before!=Palette.Dark){if(popup!=null)popup.CloseSafely();Main.Rebuild();}}));
@@ -76,7 +76,8 @@ namespace StatsWindows {
                 icon.MouseClick+=delegate(object sender,Forms.MouseEventArgs e) { if(e.Button==Forms.MouseButtons.Left) { var point=Forms.Cursor.Position;OpenPopup(module=="Stats"?"Overview":module,true,new Rect(point.X,point.Y,1,1)); } };
                 Rect? menuAnchor=null;var menu=new Forms.ContextMenuStrip();menu.Opening+=delegate{var point=Forms.Cursor.Position;menuAnchor=new Rect(point.X,point.Y,1,1);};menu.Items.Add("打开 Stats",null,delegate{ShowMain("Overview");});menu.Items.Add("设置…",null,delegate{ShowMain("Settings");});menu.Items.Add(new Forms.ToolStripSeparator());
                 foreach(string choice in new[]{"CPU","GPU","RAM","Disk","Net"}) {string target=choice;menu.Items.Add(UI.Name(choice),null,delegate{OpenPopup(target,true,menuAnchor);});}
-                menu.Items.Add("授权读取 CPU 温度…",null,delegate{RequestTemperatureAccess();});
+                var authorize=menu.Items.Add("授权读取 CPU 温度…",null,delegate{RequestTemperatureAccess();});
+                menu.Opening+=delegate {authorize.Available=Monitor.Latest.CanAuthorizeTemperature;};
                 menu.Items.Add(new Forms.ToolStripSeparator());menu.Items.Add("退出 Stats",null,delegate{Exit();});icon.ContextMenuStrip=menu;icons[key]=icon;icon.Visible=true;
             }
             RenderIcons(Monitor.Latest);
@@ -142,6 +143,9 @@ namespace StatsWindows {
         }
     }
     public static class Diagnostics {
+        static string Reading(double value) {
+            return Double.IsNaN(value) || Double.IsInfinity(value) ? "null" : value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+        }
         public static int Run() {
             string report=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"self-test.json");
             var preferences=new Preferences();var samples=new List<Snapshot>();
@@ -149,7 +153,7 @@ namespace StatsWindows {
                 monitor.Updated+=sample=>{lock(samples)samples.Add(sample);};
                 Thread.Sleep(4200);
                 var s=monitor.Latest;bool ok=s.CpuReady&&s.MemoryReady&&s.Cpu>=0&&s.Cpu<=100&&s.MemoryTotal>s.MemoryAvailable&&s.Cores.Length>0&&s.Volumes.Count>0&&s.History.Count>=2&&s.Processes.Count>0;
-                string json="{\n  \"passed\": "+ok.ToString().ToLowerInvariant()+",\n  \"cpu\": "+s.Cpu.ToString("0.000",System.Globalization.CultureInfo.InvariantCulture)+",\n  \"logicalProcessors\": "+s.Cores.Length+",\n  \"memoryTotalBytes\": "+s.MemoryTotal+",\n  \"memoryAvailableBytes\": "+s.MemoryAvailable+",\n  \"volumes\": "+s.Volumes.Count+",\n  \"accessibleProcesses\": "+s.Processes.Count+",\n  \"historySamples\": "+s.History.Count+",\n  \"networkReady\": "+s.NetworkReady.ToString().ToLowerInvariant()+",\n  \"diskCountersReady\": "+s.DiskReady.ToString().ToLowerInvariant()+"\n}";
+                string json="{\n  \"passed\": "+ok.ToString().ToLowerInvariant()+",\n  \"cpu\": "+s.Cpu.ToString("0.000",System.Globalization.CultureInfo.InvariantCulture)+",\n  \"cpuTemperatureC\": "+Reading(s.CpuTemperature)+",\n  \"gpuTemperatureC\": "+Reading(s.GpuTemperature)+",\n  \"gpuUsagePercent\": "+Reading(s.GpuUsage)+",\n  \"logicalProcessors\": "+s.Cores.Length+",\n  \"memoryTotalBytes\": "+s.MemoryTotal+",\n  \"memoryAvailableBytes\": "+s.MemoryAvailable+",\n  \"volumes\": "+s.Volumes.Count+",\n  \"accessibleProcesses\": "+s.Processes.Count+",\n  \"historySamples\": "+s.History.Count+",\n  \"networkReady\": "+s.NetworkReady.ToString().ToLowerInvariant()+",\n  \"diskCountersReady\": "+s.DiskReady.ToString().ToLowerInvariant()+"\n}";
                 File.WriteAllText(report,json);return ok?0:2;
             }
         }
